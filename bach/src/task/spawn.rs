@@ -53,6 +53,16 @@ where
         this.output.set_id(id);
     }
 
+    #[cfg(feature = "task-trace")]
+    fn trace_id(&self) -> u64 {
+        self.future.info().id()
+    }
+
+    #[cfg(feature = "task-trace")]
+    fn trace_name(&self) -> Option<&str> {
+        self.future.info().name()
+    }
+
     fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<()> {
         let this = self.project();
         if !this.output.status().is_running() {

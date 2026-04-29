@@ -291,6 +291,9 @@ impl super::Environment for Environment {
         while let Some(ticks) = self.time.advance() {
             macrostep.ticks += ticks;
 
+            #[cfg(feature = "task-trace")]
+            crate::task::trace::time_advance(ticks);
+
             macrostep.tasks += self.time.wake();
 
             if macrostep.tasks == 0 {

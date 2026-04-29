@@ -112,14 +112,20 @@ impl DiagnosticWaker {
 
 pub struct ForTask {
     idx: TaskId,
+    #[cfg(feature = "task-trace")]
+    trace_id: u64,
     woken: AtomicBool,
     events: Events,
 }
 
 impl ForTask {
-    pub fn new(idx: TaskId, events: Events) -> Self {
+    /// `_trace_id` is the sequential task ID used by the trace; ignored when
+    /// the `task-trace` feature is disabled.
+    pub fn new(idx: TaskId, events: Events, _trace_id: u64) -> Self {
         Self {
             idx,
+            #[cfg(feature = "task-trace")]
+            trace_id: _trace_id,
             woken: AtomicBool::new(false),
             events,
         }
@@ -160,6 +166,8 @@ impl Wake for ForTask {
     fn wake_by_ref(self: &Arc<Self>) {
         let was_woken = self.woken.swap(true, Ordering::Relaxed);
         if !was_woken {
+            #[cfg(feature = "task-trace")]
+            crate::task::trace::task_woken(self.trace_id);
             let _ = self.events.push(supervisor::Event::Run(self.idx));
         }
     }

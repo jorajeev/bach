@@ -9,6 +9,8 @@ crate::scope::define!(scope, Handle);
 mod join;
 pub(crate) mod spawn;
 pub(crate) mod supervisor;
+#[cfg(feature = "task-trace")]
+pub(crate) mod trace;
 pub(crate) mod waker;
 
 pub use join::{JoinError, JoinHandle};
@@ -172,6 +174,11 @@ pub(crate) mod info {
     }
 
     impl<F> WithInfo<F> {
+        #[cfg(feature = "task-trace")]
+        pub fn info(&self) -> &Info {
+            &self.info
+        }
+
         pub fn new(inner: F, id: u64, name: &Arc<str>) -> Self {
             let name = if name.is_empty() {
                 None

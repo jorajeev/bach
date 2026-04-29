@@ -46,6 +46,16 @@ pub trait Runnable: 'static + Send {
     fn set_id(self: Pin<&mut Self>, task_id: TaskId);
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<()>;
+
+    #[cfg(feature = "task-trace")]
+    fn trace_id(&self) -> u64 {
+        0
+    }
+
+    #[cfg(feature = "task-trace")]
+    fn trace_name(&self) -> Option<&str> {
+        None
+    }
 }
 
 new_key_type! {
@@ -128,8 +138,15 @@ impl Inner {
     }
 
     fn microstep(&mut self, current_tick: u64) -> usize {
+        #[cfg(feature = "task-trace")]
+        let microstep_t0 = std::time::Instant::now();
+        #[cfg(feature = "task-trace")]
+        crate::task::trace::microstep_start(current_tick);
+
         let mut count = 0;
         let Ok(mut guard) = self.events.lock() else {
+            #[cfg(feature = "task-trace")]
+            crate::task::trace::microstep_end(microstep_t0.elapsed().as_nanos() as u64);
             return count;
         };
 
@@ -141,10 +158,18 @@ impl Inner {
             loop {
                 match event {
                     Event::Spawn(mut runnable) => {
+                        #[cfg(feature = "task-trace")]
+                        let task_trace_id = runnable.trace_id();
+                        #[cfg(feature = "task-trace")]
+                        let task_trace_name = runnable.trace_name().unwrap_or("").to_owned();
+                        #[cfg(not(feature = "task-trace"))]
+                        let task_trace_id = 0u64;
+
                         let task_id = self.tasks.insert_with_key(|task_id| {
                             runnable.as_mut().set_id(task_id);
                             let run_queue = self.events.clone();
-                            let waker_state = Arc::new(waker::ForTask::new(task_id, run_queue));
+                            let waker_state =
+                                Arc::new(waker::ForTask::new(task_id, run_queue, task_trace_id));
                             let waker: Waker = waker_state.clone().into();
                             waker.wake_by_ref();
                             Slot {
@@ -152,8 +177,14 @@ impl Inner {
                                 waker,
                                 runnable,
                                 self_wakes: Default::default(),
+                                #[cfg(feature = "task-trace")]
+                                trace_id: task_trace_id,
                             }
                         });
+
+                        #[cfg(feature = "task-trace")]
+                        crate::task::trace::spawn(task_trace_id, current_tick, &task_trace_name);
+
                         self.task_counts.fetch_add(1, Ordering::Relaxed);
                         event = Event::Run(task_id);
                         continue;
@@ -164,14 +195,20 @@ impl Inner {
                         };
                         let res = slot.poll(current_tick, &self.max_self_wakes);
                         if res.is_ready() {
+                            #[cfg(feature = "task-trace")]
+                            crate::task::trace::finish(slot.trace_id);
                             self.tasks.remove(task_id);
                             self.task_counts.fetch_sub(1, Ordering::Relaxed);
                         }
                         count += 1;
                     }
                     Event::Abort(task_id) => {
-                        let res = self.tasks.remove(task_id);
-                        if res.is_some() {
+                        let removed = self.tasks.remove(task_id);
+                        #[cfg(feature = "task-trace")]
+                        if let Some(ref slot) = removed {
+                            crate::task::trace::abort(slot.trace_id);
+                        }
+                        if removed.is_some() {
                             self.task_counts.fetch_sub(1, Ordering::Relaxed);
                             count += 1;
                         }
@@ -180,6 +217,10 @@ impl Inner {
                 break;
             }
         }
+
+        #[cfg(feature = "task-trace")]
+        crate::task::trace::microstep_end(microstep_t0.elapsed().as_nanos() as u64);
+
         count
     }
 }
@@ -221,6 +262,8 @@ struct Slot {
     waker: Waker,
     runnable: DynRunnable,
     self_wakes: SelfWakes,
+    #[cfg(feature = "task-trace")]
+    trace_id: u64,
 }
 
 impl Slot {
@@ -228,7 +271,19 @@ impl Slot {
         self.waker_state.before_poll();
 
         let cx = &mut Context::from_waker(&self.waker);
+
+        #[cfg(feature = "task-trace")]
+        crate::task::trace::poll_begin(self.trace_id);
+        #[cfg(feature = "task-trace")]
+        let poll_t0 = std::time::Instant::now();
+
         let res = self.runnable.as_mut().poll(cx);
+
+        #[cfg(feature = "task-trace")]
+        {
+            let wall_ns = poll_t0.elapsed().as_nanos() as u64;
+            crate::task::trace::poll_end(self.trace_id, wall_ns);
+        }
 
         // check that the task contract is enforced
         if cfg!(debug_assertions) && res.is_pending() {

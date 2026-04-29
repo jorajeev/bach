@@ -21,6 +21,9 @@ pub struct Executor<E: Environment> {
 
 impl<E: Environment> Executor<E> {
     pub fn new<F: FnOnce(&Handle) -> E>(create_env: F) -> Self {
+        #[cfg(feature = "task-trace")]
+        crate::task::trace::init();
+
         let supervisor = Supervisor::default();
 
         let handle = Handle {
