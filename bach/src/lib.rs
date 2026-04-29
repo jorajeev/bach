@@ -23,7 +23,7 @@ pub mod task;
 #[cfg(feature = "task-trace")]
 pub mod trace {
     //! Binary execution trace. See [`crate::task::trace`] for the format.
-    pub use crate::task::trace::{init, init_to_path};
+    pub use crate::task::trace::{flush, init, init_to_path};
 }
 pub mod time;
 

@@ -1,4 +1,4 @@
-use core::time::Duration;
+use core::{panic::Location, time::Duration};
 
 pub use crate::{
     group::GroupExt,
@@ -60,12 +60,14 @@ where
 {
     type Output = crate::task::JoinHandle<F::Output>;
 
+    #[track_caller]
     fn spawn(self) -> Self::Output {
-        crate::task::spawn(self)
+        crate::task::spawn_at(self, "", Location::caller())
     }
 
+    #[track_caller]
     fn spawn_named<N: core::fmt::Display>(self, name: N) -> Self::Output {
-        crate::task::spawn_named(self, name)
+        crate::task::spawn_at(self, name, Location::caller())
     }
 }
 

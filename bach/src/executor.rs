@@ -5,6 +5,7 @@ use crate::{
 use alloc::sync::Arc;
 use core::{
     future::Future,
+    panic::Location,
     pin::Pin,
     sync::atomic::{AtomicU64, Ordering},
     task::{Context, Poll},
@@ -47,12 +48,13 @@ impl<E: Environment> Executor<E> {
         self.supervisor.set_max_self_wakes(max);
     }
 
+    #[track_caller]
     pub fn spawn<F, Output>(&self, future: F) -> JoinHandle<Output>
     where
         F: Future<Output = Output> + Send + 'static,
         Output: Send + 'static,
     {
-        self.handle.spawn(future)
+        self.handle.spawn_named_at(future, "", Location::caller())
     }
 
     pub fn handle(&self) -> &Handle {
@@ -158,12 +160,13 @@ impl<E: Environment> Executor<E> {
         macrostep
     }
 
+    #[track_caller]
     pub fn block_on<T, Output>(&mut self, task: T) -> Output
     where
         T: 'static + Future<Output = Output> + Send,
         Output: 'static + Send,
     {
-        let mut task = self.spawn(task);
+        let mut task = self.handle.spawn_named_at(task, "", Location::caller());
         let waker = crate::task::waker::noop();
         let mut ctx = Context::from_waker(&waker);
 
@@ -222,15 +225,33 @@ impl Handle {
         crate::task::scope::borrow_with(|handle| handle.clone())
     }
 
+    #[track_caller]
     pub fn spawn<F, Output>(&self, future: F) -> JoinHandle<Output>
     where
         F: Future<Output = Output> + Send + 'static,
         Output: Send + 'static,
     {
-        self.spawn_named(future, "")
+        self.spawn_named_at(future, "", Location::caller())
     }
 
+    #[track_caller]
     pub fn spawn_named<F, N, Output>(&self, future: F, name: N) -> JoinHandle<Output>
+    where
+        F: Future<Output = Output> + Send + 'static,
+        Output: Send + 'static,
+        N: core::fmt::Display,
+    {
+        self.spawn_named_at(future, name, Location::caller())
+    }
+
+    /// Internal: spawn with an explicit caller location so `#[track_caller]`
+    /// is not lost when passing through closures or `Executor` wrappers.
+    pub(crate) fn spawn_named_at<F, N, Output>(
+        &self,
+        future: F,
+        name: N,
+        location: &'static Location<'static>,
+    ) -> JoinHandle<Output>
     where
         F: Future<Output = Output> + Send + 'static,
         Output: Send + 'static,
@@ -241,7 +262,7 @@ impl Handle {
         let id = self.ids.fetch_add(1, Ordering::Relaxed);
         let name = Arc::from(name.to_string());
 
-        let future = crate::task::info::WithInfo::new(future, id, &name);
+        let future = crate::task::info::WithInfo::new(future, id, &name, location);
 
         crate::task::spawn::event(&self.events, future)
     }

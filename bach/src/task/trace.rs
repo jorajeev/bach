@@ -6,10 +6,10 @@
 //! # File format
 //!
 //! ```text
-//! Header (8 bytes): b"BACH" version:u8=1 reserved:[u8;3]
+//! Header (8 bytes): b"BACH" version:u8=2 reserved:[u8;3]
 //!
 //! Records (streaming, written after each microstep):
-//!   0x01 SPAWN         trace_id:varuint  sim_ticks:varuint  name_len:u8  name:[u8]
+//!   0x01 SPAWN         trace_id:varuint  sig_hash:[u8;8]le  sim_ticks:varuint  name_len:u8  name:[u8]
 //!   0x02 FINISH        trace_id:varuint
 //!   0x03 ABORT         trace_id:varuint
 //!   0x04 MICROSTEP     sim_ticks_delta:varuint          (start of microstep)
@@ -17,6 +17,10 @@
 //!   0x06 MICROSTEP_END total_ns:varuint                 (end of microstep; bach_ns = total - sum(poll wall_ns))
 //!   0x07 TIME_ADVANCE  ticks:varuint
 //! ```
+//!
+//! `sig_hash` is a stable FNV-1a hash of (spawn_site_file, line, column,
+//! parent_sig_hash, per-parent-per-site spawn counter). It is identical across
+//! repeated runs of the same binary, enabling cross-run metric correlation.
 //!
 //! All integers are unsigned LEB128. POLL records appear between a MICROSTEP /
 //! MICROSTEP_END pair. SPAWN/FINISH/ABORT can appear anywhere. The runnable set
@@ -31,7 +35,7 @@ use std::{
 };
 
 const MAGIC: &[u8; 4] = b"BACH";
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 
 const TAG_SPAWN: u8 = 0x01;
 const TAG_FINISH: u8 = 0x02;
@@ -84,11 +88,14 @@ impl TraceWriter {
         }
     }
 
-    fn record_spawn(&mut self, trace_id: u64, sim_ticks: u64, name: &str) {
+    fn record_spawn(&mut self, trace_id: u64, sig_hash: u64, sim_ticks: u64, name: &str) {
         let name_bytes = name.as_bytes();
         let name_len = name_bytes.len().min(255) as u8;
         let _ = self.writer.write_all(&[TAG_SPAWN]);
         self.write_varuint(trace_id);
+        // sig_hash is written as fixed 8-byte little-endian: hash values are
+        // uniformly distributed, so varuint would not save space.
+        let _ = self.writer.write_all(&sig_hash.to_le_bytes());
         self.write_varuint(sim_ticks);
         let _ = self.writer.write_all(&[name_len]);
         let _ = self.writer.write_all(&name_bytes[..name_len as usize]);
@@ -175,8 +182,8 @@ fn with_writer<F: FnOnce(&mut TraceWriter)>(f: F) {
 // Recording hooks — called from supervisor, waker, executor, environment.
 // ---------------------------------------------------------------------------
 
-pub(crate) fn spawn(trace_id: u64, sim_ticks: u64, name: &str) {
-    with_writer(|w| w.record_spawn(trace_id, sim_ticks, name));
+pub(crate) fn spawn(trace_id: u64, sig_hash: u64, sim_ticks: u64, name: &str) {
+    with_writer(|w| w.record_spawn(trace_id, sig_hash, sim_ticks, name));
 }
 
 pub(crate) fn finish(trace_id: u64) {
@@ -214,6 +221,16 @@ pub(crate) fn microstep_end(total_ns: u64) {
 
 pub(crate) fn time_advance(ticks: u64) {
     with_writer(|w| w.record_time_advance(ticks));
+}
+
+/// Flush any buffered trace data to disk. Call after the simulation completes
+/// and before reading the trace file in the same process.
+pub fn flush() {
+    WRITER.with(|w| {
+        if let Some(writer) = w.borrow_mut().as_mut() {
+            let _ = writer.writer.flush();
+        }
+    });
 }
 
 /// Called from [`crate::task::waker::ForTask::wake_by_ref`] when a task

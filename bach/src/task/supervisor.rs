@@ -56,6 +56,11 @@ pub trait Runnable: 'static + Send {
     fn trace_name(&self) -> Option<&str> {
         None
     }
+
+    #[cfg(feature = "task-trace")]
+    fn signature_hash(&self) -> u64 {
+        0
+    }
 }
 
 new_key_type! {
@@ -161,6 +166,8 @@ impl Inner {
                         #[cfg(feature = "task-trace")]
                         let task_trace_id = runnable.trace_id();
                         #[cfg(feature = "task-trace")]
+                        let task_sig_hash = runnable.signature_hash();
+                        #[cfg(feature = "task-trace")]
                         let task_trace_name = runnable.trace_name().unwrap_or("").to_owned();
                         #[cfg(not(feature = "task-trace"))]
                         let task_trace_id = 0u64;
@@ -183,7 +190,7 @@ impl Inner {
                         });
 
                         #[cfg(feature = "task-trace")]
-                        crate::task::trace::spawn(task_trace_id, current_tick, &task_trace_name);
+                        crate::task::trace::spawn(task_trace_id, task_sig_hash, current_tick, &task_trace_name);
 
                         self.task_counts.fetch_add(1, Ordering::Relaxed);
                         event = Event::Run(task_id);

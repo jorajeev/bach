@@ -63,6 +63,11 @@ where
         self.future.info().name()
     }
 
+    #[cfg(feature = "task-trace")]
+    fn signature_hash(&self) -> u64 {
+        self.future.info().signature_hash()
+    }
+
     fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<()> {
         let this = self.project();
         if !this.output.status().is_running() {
